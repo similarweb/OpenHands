@@ -221,7 +221,12 @@ class KubernetesSandboxService(SandboxService):
         """
         ingress_host = self._build_ingress_host(sandbox_id)
         vscode_host = self._build_vscode_ingress_host(sandbox_id)
-        protocol = 'https' if self.ingress_tls_secret else 'http'
+        # Use HTTPS if TLS secret is configured on the ingress, or if the
+        # external web_url uses HTTPS (e.g., TLS terminates at an ALB/load balancer)
+        use_https = self.ingress_tls_secret or (
+            self.web_url and self.web_url.startswith('https://')
+        )
+        protocol = 'https' if use_https else 'http'
         # Include port in URL if configured (e.g., for local dev with port forwarding)
         port_suffix = f':{self.ingress_port}' if self.ingress_port else ''
         base_url = f'{protocol}://{ingress_host}{port_suffix}'
