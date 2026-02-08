@@ -113,6 +113,7 @@ class LiveStatusAppConversationService(AppConversationServiceBase):
     sandbox_startup_poll_frequency: int
     httpx_client: httpx.AsyncClient
     web_url: str | None
+    internal_app_url: str | None  # Internal URL for sandbox-to-app communication (K8s)
     openhands_provider_base_url: str | None
     access_token_hard_timeout: timedelta | None
     app_mode: str | None = None
@@ -528,16 +529,13 @@ class LiveStatusAppConversationService(AppConversationServiceBase):
         )
 
     def _get_agent_server_url(self, sandbox: SandboxInfo) -> str:
-        """Get agent server url for running sandbox."""
-        exposed_urls = sandbox.exposed_urls
-        assert exposed_urls is not None
-        agent_server_url = next(
-            exposed_url.url
-            for exposed_url in exposed_urls
-            if exposed_url.name == AGENT_SERVER
-        )
-        agent_server_url = replace_localhost_hostname_for_docker(agent_server_url)
-        return agent_server_url
+        """Get agent server url for backend-to-sandbox communication.
+
+        Uses the sandbox service's get_internal_agent_server_url method which
+        returns the internal URL for backend communication (e.g., Kubernetes
+        service DNS) that may be different from the public exposed URL.
+        """
+        return self.sandbox_service.get_internal_agent_server_url(sandbox)
 
     def _inherit_configuration_from_parent(
         self, request: AppConversationStartRequest, parent_info: AppConversationInfo
@@ -626,8 +624,10 @@ class LiveStatusAppConversationService(AppConversationServiceBase):
                 )
                 headers = {'X-Access-Token': access_token}
 
+                # Use internal_app_url for K8s (sandbox-to-app communication), fall back to web_url
+                secrets_base_url = self.internal_app_url or self.web_url
                 secrets[secret_name] = LookupSecret(
-                    url=self.web_url + '/api/v1/webhooks/secrets',
+                    url=secrets_base_url + '/api/v1/webhooks/secrets',
                     headers=headers,
                     description=description,
                 )
@@ -700,7 +700,9 @@ class LiveStatusAppConversationService(AppConversationServiceBase):
             return
 
         # Add default OpenHands MCP server
-        mcp_url = f'{self.web_url}/mcp/mcp'
+        # Use internal_app_url for K8s (sandbox-to-app communication), fall back to web_url
+        mcp_base_url = self.internal_app_url or self.web_url
+        mcp_url = f'{mcp_base_url}/mcp/mcp'
         mcp_servers['default'] = {'url': mcp_url}
 
         # Add API key if available
@@ -1547,6 +1549,9 @@ class LiveStatusAppConversationServiceInjector(AppConversationServiceInjector):
             else:
                 tavily_api_key = None
 
+            # Get internal app URL for K8s sandbox-to-app communication
+            internal_app_url = config.internal_app_url
+
             yield LiveStatusAppConversationService(
                 init_git_in_empty_workspace=self.init_git_in_empty_workspace,
                 user_context=user_context,
@@ -1561,6 +1566,7 @@ class LiveStatusAppConversationServiceInjector(AppConversationServiceInjector):
                 sandbox_startup_poll_frequency=self.sandbox_startup_poll_frequency,
                 httpx_client=httpx_client,
                 web_url=web_url,
+                internal_app_url=internal_app_url,
                 openhands_provider_base_url=config.openhands_provider_base_url,
                 access_token_hard_timeout=access_token_hard_timeout,
                 app_mode=app_mode,

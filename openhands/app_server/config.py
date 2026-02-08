@@ -72,10 +72,16 @@ def get_default_persistence_dir() -> Path:
 
 
 def get_default_web_url() -> str | None:
-    """Get legacy web host parameter.
+    """Get web URL from environment.
 
-    If present, we assume we are running under https.
+    Checks WEB_URL first (full URL), then falls back to WEB_HOST (legacy).
     """
+    # Check for WEB_URL first (full URL including protocol and port)
+    web_url = os.getenv('WEB_URL')
+    if web_url:
+        return web_url
+
+    # Fall back to legacy WEB_HOST (assumes https)
     web_host = os.getenv('WEB_HOST')
     if not web_host:
         return None
@@ -100,6 +106,14 @@ class AppServerConfig(OpenHandsModel):
     web_url: str | None = Field(
         default_factory=get_default_web_url,
         description='The URL where OpenHands is running (e.g., http://localhost:3000)',
+    )
+    internal_app_url: str | None = Field(
+        default=None,
+        description=(
+            'Internal URL for sandbox-to-app communication in Kubernetes. '
+            'This should be the K8s internal DNS URL (e.g., http://openhands.openhands.svc.cluster.local). '
+            'Used for MCP and secrets lookup. If not set, falls back to web_url.'
+        ),
     )
     openhands_provider_base_url: str | None = Field(
         default_factory=get_openhands_provider_base_url,
@@ -167,6 +181,10 @@ def config_from_env() -> AppServerConfig:
     from openhands.app_server.sandbox.remote_sandbox_spec_service import (
         RemoteSandboxSpecServiceInjector,
     )
+    from openhands.app_server.sandbox.kubernetes_sandbox_service import (
+        KubernetesSandboxServiceInjector,
+        KubernetesSandboxSpecServiceInjector,
+    )
     from openhands.app_server.user.auth_user_context import (
         AuthUserContextInjector,
     )
@@ -192,6 +210,62 @@ def config_from_env() -> AppServerConfig:
                 api_key=os.environ['SANDBOX_API_KEY'],
                 api_url=os.environ['SANDBOX_REMOTE_RUNTIME_API_URL'],
             )
+        elif os.getenv('RUNTIME') == 'kubernetes':
+            # Kubernetes sandbox service configuration
+            k8s_sandbox_kwargs: dict = {}
+            if os.getenv('OH_K8S_NAMESPACE'):
+                k8s_sandbox_kwargs['namespace'] = os.environ['OH_K8S_NAMESPACE']
+            if os.getenv('OH_K8S_INGRESS_DOMAIN'):
+                k8s_sandbox_kwargs['ingress_domain'] = os.environ['OH_K8S_INGRESS_DOMAIN']
+            if os.getenv('OH_K8S_INGRESS_CLASS'):
+                k8s_sandbox_kwargs['ingress_class'] = os.environ['OH_K8S_INGRESS_CLASS']
+            if os.getenv('OH_K8S_INGRESS_TLS_SECRET'):
+                k8s_sandbox_kwargs['ingress_tls_secret'] = os.environ[
+                    'OH_K8S_INGRESS_TLS_SECRET'
+                ]
+            if os.getenv('OH_K8S_INGRESS_PORT'):
+                k8s_sandbox_kwargs['ingress_port'] = int(
+                    os.environ['OH_K8S_INGRESS_PORT']
+                )
+            if os.getenv('OH_K8S_PVC_STORAGE_CLASS'):
+                k8s_sandbox_kwargs['pvc_storage_class'] = os.environ[
+                    'OH_K8S_PVC_STORAGE_CLASS'
+                ]
+            if os.getenv('OH_K8S_PVC_STORAGE_SIZE'):
+                k8s_sandbox_kwargs['pvc_storage_size'] = os.environ[
+                    'OH_K8S_PVC_STORAGE_SIZE'
+                ]
+            if os.getenv('OH_K8S_RESOURCE_CPU_REQUEST'):
+                k8s_sandbox_kwargs['resource_cpu_request'] = os.environ[
+                    'OH_K8S_RESOURCE_CPU_REQUEST'
+                ]
+            if os.getenv('OH_K8S_RESOURCE_MEMORY_REQUEST'):
+                k8s_sandbox_kwargs['resource_memory_request'] = os.environ[
+                    'OH_K8S_RESOURCE_MEMORY_REQUEST'
+                ]
+            if os.getenv('OH_K8S_RESOURCE_MEMORY_LIMIT'):
+                k8s_sandbox_kwargs['resource_memory_limit'] = os.environ[
+                    'OH_K8S_RESOURCE_MEMORY_LIMIT'
+                ]
+            if os.getenv('OH_K8S_IMAGE_PULL_SECRET'):
+                k8s_sandbox_kwargs['image_pull_secret'] = os.environ[
+                    'OH_K8S_IMAGE_PULL_SECRET'
+                ]
+            if os.getenv('OH_K8S_MAX_NUM_SANDBOXES'):
+                k8s_sandbox_kwargs['max_num_sandboxes'] = int(
+                    os.environ['OH_K8S_MAX_NUM_SANDBOXES']
+                )
+            if os.getenv('OH_K8S_PRIVILEGED'):
+                k8s_sandbox_kwargs['privileged'] = (
+                    os.environ['OH_K8S_PRIVILEGED'].lower() == 'true'
+                )
+            if os.getenv('OH_K8S_INTERNAL_APP_URL'):
+                k8s_sandbox_kwargs['internal_app_url'] = os.environ[
+                    'OH_K8S_INTERNAL_APP_URL'
+                ]
+                # Also set on config for use by other services (MCP, secrets lookup)
+                config.internal_app_url = os.environ['OH_K8S_INTERNAL_APP_URL']
+            config.sandbox = KubernetesSandboxServiceInjector(**k8s_sandbox_kwargs)
         elif os.getenv('RUNTIME') in ('local', 'process'):
             config.sandbox = ProcessSandboxServiceInjector()
         else:
@@ -246,6 +320,10 @@ def config_from_env() -> AppServerConfig:
             config.sandbox_spec = RemoteSandboxSpecServiceInjector()
         elif os.getenv('RUNTIME') in ('local', 'process'):
             config.sandbox_spec = ProcessSandboxSpecServiceInjector()
+        elif os.getenv('RUNTIME') == 'kubernetes':
+            # Kubernetes has its own sandbox spec service that doesn't require Docker
+            # The kubelet will pull images when creating sandbox pods
+            config.sandbox_spec = KubernetesSandboxSpecServiceInjector()
         else:
             config.sandbox_spec = DockerSandboxSpecServiceInjector()
 

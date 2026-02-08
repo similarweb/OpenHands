@@ -1,0 +1,20 @@
+# Kind cluster configuration for testing Kubernetes sandbox service
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: openhands-test
+nodes:
+  - role: control-plane
+    # Extra port mappings for ingress controller
+    kubeadmConfigPatches:
+      - |
+        kind: InitConfiguration
+        nodeRegistration:
+          kubeletExtraArgs:
+            node-labels: "ingress-ready=true"
+    extraPortMappings:
+      - containerPort: 80
+        hostPort: 8080
+        protocol: TCP
+      - containerPort: 443
+        hostPort: 8443
+        protocol: TCP

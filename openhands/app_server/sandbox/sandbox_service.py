@@ -162,6 +162,24 @@ class SandboxService(ABC):
 
         raise SandboxError(f'No agent server URL found for sandbox: {sandbox.id}')
 
+    def get_internal_agent_server_url(self, sandbox: SandboxInfo) -> str:
+        """Get internal agent server URL for backend-to-sandbox communication.
+
+        This method returns the URL that should be used by backend services to
+        communicate with the sandbox. Subclasses may override this to return
+        an internal network URL (e.g., Kubernetes service DNS) that is different
+        from the public exposed URL.
+
+        The default implementation returns the same as _get_agent_server_url.
+
+        Args:
+            sandbox: The sandbox info
+
+        Returns:
+            The internal agent server URL
+        """
+        return self._get_agent_server_url(sandbox)
+
     @abstractmethod
     async def pause_sandbox(self, sandbox_id: str) -> bool:
         """Begin the process of pausing a sandbox.

@@ -1,0 +1,224 @@
+# OpenHands deployment for testing Kubernetes sandbox service
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: openhands
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: openhands
+  namespace: openhands
+---
+# Role for creating sandbox pods, services, PVCs, and ingresses
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: openhands-sandbox-manager
+  namespace: openhands
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "pods/exec", "pods/log", "pods/portforward"]
+    verbs: ["get", "list", "watch", "create", "delete", "update", "patch"]
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get", "list", "watch", "create", "delete", "update", "patch"]
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["get", "list", "watch", "create", "delete", "update", "patch"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses"]
+    verbs: ["get", "list", "watch", "create", "delete", "update", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: openhands-sandbox-manager
+  namespace: openhands
+subjects:
+  - kind: ServiceAccount
+    name: openhands
+    namespace: openhands
+roleRef:
+  kind: Role
+  name: openhands-sandbox-manager
+  apiGroup: rbac.authorization.k8s.io
+---
+# ConfigMap for config.toml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: openhands-config
+  namespace: openhands
+data:
+  config.toml: |
+    [core]
+    runtime = "docker"
+    default_agent = "CodeActAgent"
+    max_iterations = 100
+    file_store = "local"
+    file_store_path = "/data/.openhands"
+    workspace_mount_path_in_sandbox = "/workspace"
+
+    [llm]
+    model = "gpt-4o"
+    temperature = 0
+    num_retries = 3
+
+    [sandbox]
+    runtime_container_image = "docker.openhands.dev/openhands/runtime:1.2-nikolaik"
+    base_container_image = "nikolaik/python-nodejs:python3.12-nodejs22"
+    keep_runtime_alive = false
+    close_delay = 300
+    use_host_network = false
+
+    [agent]
+    enable_browsing = true
+    enable_jupyter = true
+---
+# PVC for OpenHands data
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: openhands-data
+  namespace: openhands
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi
+---
+# OpenHands Deployment with Kubernetes sandbox runtime
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: openhands
+  namespace: openhands
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: openhands
+  template:
+    metadata:
+      labels:
+        app: openhands
+    spec:
+      serviceAccountName: openhands
+      containers:
+        - name: openhands
+          image: openhands-k8s-test:dev
+          imagePullPolicy: Never
+          ports:
+            - name: http
+              containerPort: 3000
+              protocol: TCP
+          env:
+            # Use Kubernetes sandbox service
+            - name: RUNTIME
+              value: "kubernetes"
+            # Kubernetes namespace for sandbox pods
+            - name: OH_K8S_NAMESPACE
+              value: "openhands"
+            # Ingress domain - using nip.io for local DNS resolution
+            # Sandboxes will be accessible at {sandbox-id}.sandbox.127.0.0.1.nip.io
+            - name: OH_K8S_INGRESS_DOMAIN
+              value: "sandbox.127.0.0.1.nip.io"
+            # No TLS for local testing
+            # - name: OH_K8S_INGRESS_TLS_SECRET
+            #   value: ""
+            # PVC storage settings
+            - name: OH_K8S_PVC_STORAGE_SIZE
+              value: "1Gi"
+            # Resource limits for sandbox pods
+            - name: OH_K8S_RESOURCE_CPU_REQUEST
+              value: "250m"
+            - name: OH_K8S_RESOURCE_MEMORY_REQUEST
+              value: "512Mi"
+            - name: OH_K8S_RESOURCE_MEMORY_LIMIT
+              value: "1Gi"
+            # Max sandboxes
+            - name: OH_K8S_MAX_NUM_SANDBOXES
+              value: "5"
+            # File store configuration
+            - name: FILE_STORE
+              value: "local"
+            - name: FILE_STORE_PATH
+              value: "/data/.openhands"
+            # LLM API key (set via secret or directly for testing)
+            # - name: LLM_API_KEY
+            #   valueFrom:
+            #     secretKeyRef:
+            #       name: openhands-secrets
+            #       key: llm-api-key
+          volumeMounts:
+            - name: config
+              mountPath: /app/config.toml
+              subPath: config.toml
+            - name: data
+              mountPath: /data
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1Gi
+            limits:
+              memory: 2Gi
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 5
+      volumes:
+        - name: config
+          configMap:
+            name: openhands-config
+        - name: data
+          persistentVolumeClaim:
+            claimName: openhands-data
+---
+# Service for OpenHands
+apiVersion: v1
+kind: Service
+metadata:
+  name: openhands
+  namespace: openhands
+spec:
+  type: ClusterIP
+  selector:
+    app: openhands
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+# Ingress for OpenHands UI
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: openhands
+  namespace: openhands
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: openhands.127.0.0.1.nip.io
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: openhands
+                port:
+                  number: 80
